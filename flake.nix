@@ -3,44 +3,61 @@
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
-    flake-utils.url = "github:numtide/flake-utils";
   };
 
-  outputs = { self, nixpkgs, flake-utils, ... }:
-    flake-utils.lib.eachDefaultSystem (system:
-      let
-        pkgs = import nixpkgs { inherit system; };
-        python = pkgs.python3;
+  outputs = { self, nixpkgs }:
+    let
+      systems = [ "x86_64-linux" "aarch64-linux" ];
+      eachSystem = f:
+        nixpkgs.lib.foldl' nixpkgs.lib.recursiveUpdate { } (
+          map (system: nixpkgs.lib.mapAttrs (_: value: { ${system} = value; }) (f system)) systems
+        );
+    in eachSystem (system: let
+        pkgs = nixpkgs.legacyPackages.${system};
+
         pythonPackages = pkgs.python3Packages;
-      in {
-        packages.default = pythonPackages.buildPythonApplication rec {
-          pname = "hyprmon-templates";
-          version = "1.0.0";
-          src = ./.;
-          format = "other";
 
-          propagatedBuildInputs = with pythonPackages; [
-            python
-            argcomplete
+        pname = "hyprmon-templates";
+        description = "Easily write templates for hyprdynamicmonitors by autodetecting your monitors.";
+        version = "1.0.0";
+
+        pythonDeps = ps: with ps; [
+          argcomplete
+        ];
+
+        app = pythonPackages.buildPythonApplication {
+          inherit pname version;
+          pyproject = false;
+
+          src = pkgs.lib.fileset.toSource {
+            root = ./.;
+            fileset = pkgs.lib.fileset.difference ./. (
+              pkgs.lib.fileset.unions [
+                ./flake.nix
+                ./flake.lock
+              ]
+            );
+          };
+
+          dependencies = pythonDeps pythonPackages;
+
+          nativeBuildInputs = [
             pkgs.makeWrapper
+            pythonPackages.argcomplete
           ];
-
-          nativeBuildInputs = [ pkgs.makeWrapper pythonPackages.argcomplete ];
 
           installPhase = ''
             runHook preInstall
 
-            mkdir -p $out/share/${pname}
+            mkdir -p $out/share/${pname} $out/bin
             cp -r . $out/share/${pname}/
-            chmod +x $out/share/${pname}/hyprmon-templates.py
+            chmod +x $out/share/${pname}/${pname}.py
 
-            mkdir -p $out/bin
+            ln -s $out/share/${pname}/${pname}.py $out/bin/${pname}
 
-            cp -s $out/share/${pname}/hyprmon-templates.py $out/bin/hyprmon-templates
-
-            wrapProgram $out/bin/hyprmon-templates \
-              --prefix PYTHONPATH ":" "${pythonPackages.makePythonPath propagatedBuildInputs}:$out/share/${pname}" \
-              --prefix PATH ":" "${pkgs.python3}/bin"
+            wrapProgram $out/bin/${pname} \
+              --prefix PYTHONPATH : "${pythonPackages.makePythonPath (pythonDeps pythonPackages)}:$out/share/${pname}" \
+              --prefix PATH : "${pkgs.lib.makeBinPath [ pkgs.python3 ]}"
 
             mkdir -p $out/share/bash-completion/completions
             register-python-argcomplete ${pname} > $out/share/bash-completion/completions/${pname}
@@ -50,19 +67,41 @@
 
             runHook postInstall
           '';
+
+          meta = {
+            description = description;
+            mainProgram = pname;
+          };
+        };
+      in
+      {
+        formatter = pkgs.nixfmt-rfc-style;
+
+        packages = {
+          default = app;
+          hyprmon-templates = app;
+        };
+
+        apps.default = {
+          type = "app";
+          program = "${app}/bin/${pname}";
         };
 
         devShells.default = pkgs.mkShell {
-          buildInputs = [
-            (pkgs.python3.withPackages (ps: with ps; [ argcomplete ]))
-            pkgs.git
+          packages = with pkgs; [
+            (python3.withPackages (ps: (pythonDeps ps) ++ [ ps.black ]))
+            pyright
+            git
           ];
 
           shellHook = ''
             echo "Python dev environment ready"
-            echo "try:  python3 hyprmon-templates.py (run the app)"
-            eval "$(register-python-argcomplete hyprmon-templates.py)"
+            echo "try: python3 ${pname}.py"
+            eval "$(register-python-argcomplete ${pname}.py)"
           '';
         };
-      });
+
+        checks.default = app;
+      }
+    );
 }
